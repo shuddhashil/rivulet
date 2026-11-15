@@ -280,8 +280,50 @@ unsafe fn invoke_verb(menu: &IContextMenu, window: HWND, name: &str, shift: bool
         let _ = menu.InvokeCommand(&info);
         // what was copied has to outlive this thread
         let _ = OleFlushClipboard();
+        stay_for_dialogs();
     }
     DestroyMenu(popup);
+}
+
+/// Properties (and a few other commands) open their window a moment later on a thread of their own,
+/// which then asks this thread for the chosen files. If this thread has already quit, Windows shows
+/// "properties not available" instead. So keep answering until such a window has come and gone, or
+/// for a short while if none comes.
+unsafe fn stay_for_dialogs() {
+    crate::send(crate::Command::Retidy); // the desktop may have changed already; don't wait to show it
+    let start = std::time::Instant::now();
+    let mut seen = false;
+    loop {
+        let mut msg: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let open = dialog_open();
+        seen |= open;
+        if (seen && !open) || (!seen && start.elapsed().as_secs() >= 10) {
+            return;
+        }
+        MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 50, QS_ALLINPUT);
+    }
+}
+
+/// Is one of Windows' dialog windows (class #32770, as Properties is) open in this program?
+unsafe fn dialog_open() -> bool {
+    unsafe extern "system" fn each(window: HWND, found: LPARAM) -> i32 {
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, &mut pid);
+        let mut class = [0u16; 8];
+        let n = GetClassNameW(window, class.as_mut_ptr(), 8) as usize;
+        if pid == std::process::id() && IsWindowVisible(window) != 0 && String::from_utf16_lossy(&class[..n]) == "#32770" {
+            *(found as *mut bool) = true;
+            return 0;
+        }
+        1
+    }
+    let mut found = false;
+    EnumWindows(Some(each), &mut found as *mut bool as LPARAM);
+    found
 }
 
 /// Windows can only act on several items that sit in one folder, so keep those in the first one's.
@@ -363,6 +405,7 @@ unsafe fn use_menu(path: &Path, hwnd: HWND, menu: &IContextMenu) -> Option<()> {
             };
             let _ = menu.InvokeCommand(&info);
             let _ = OleFlushClipboard(); // what was copied has to outlive this thread
+            stay_for_dialogs();
         }
     }
     DestroyMenu(popup);
