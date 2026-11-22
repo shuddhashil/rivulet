@@ -1027,11 +1027,6 @@ impl Sections {
         }
         *layers::PILLS.lock().unwrap() = pills;
         *LABELS.lock().unwrap() = hits;
-        if !REORDERING.load(Ordering::Relaxed) {
-            let mut pt = POINT { x: 0, y: 0 };
-            GetCursorPos(&mut pt);
-            note_hover(pt);
-        }
         let (lx, ly) = plan.layer_origin;
         layers::show_rail(lx + rail_x, ly + m.gap, m.rail_w + 1, height.max(1), m.radius);
     }
@@ -1562,8 +1557,8 @@ impl Sections {
                 if label_at(pt).is_some_and(|n| n != plan.groups[at].0) {
                     break; // on to another section: this one goes now, the next opens without waiting
                 }
-                if keeps_open(pt, label_at(pt).is_some(), label, panel) {
-                    // back again: the same spring turns round, keeping the speed it had
+                if over_desktop(pt) && keeps_open(pt, label_at(pt).is_some(), label, panel) {
+                    // back again (not behind another window): the same spring turns round, keeping the speed it had
                     self.fold_back = Some(sw);
                     break;
                 }
@@ -2596,6 +2591,12 @@ fn worker(desk: Desktop, open: Option<String>, rx: std::sync::mpsc::Receiver<Com
                         GetCursorPos(&mut pt);
                         pretty::move_light(over_desktop(pt));
                     }
+                    // a window raised over a mouse that never moved: no mouse event comes to fold the section
+                    let mut at = POINT { x: 0, y: 0 };
+                    GetCursorPos(&mut at);
+                    if has_left_hover_section(at) && !LEAVING.swap(true, Ordering::Relaxed) {
+                        send(Command::HoverClose);
+                    }
                     if last_check.elapsed() >= CHECK_EVERY {
                         last_check = Instant::now();
                         let (dirs, count) = (desktop_dirs_stamp(), s.desk.count());
@@ -2661,10 +2662,19 @@ static FADE_ON: AtomicBool = AtomicBool::new(false);
 static OWNER: AtomicUsize = AtomicUsize::new(0);
 
 unsafe fn over_desktop(pt: POINT) -> bool {
-    let mut name = [0u16; 32];
-    let n = GetClassNameW(WindowFromPoint(pt), name.as_mut_ptr(), 32).max(0) as usize;
-    let class = String::from_utf16_lossy(&name[..n]);
-    matches!(class.as_str(), "SysListView32" | "SHELLDLL_DefView" | "WorkerW" | "Progman" | "DesktopSectionsLayer" | "RivuletNote")
+    unsafe fn class_of(h: HWND) -> String {
+        let mut name = [0u16; 32];
+        let n = GetClassNameW(h, name.as_mut_ptr(), 32).max(0) as usize;
+        String::from_utf16_lossy(&name[..n])
+    }
+    let hit = WindowFromPoint(pt);
+    match class_of(hit).as_str() {
+        "WorkerW" | "Progman" | "DesktopSectionsLayer" | "RivuletNote" => true,
+        // Other programs also use a plain list view (WinRAR, 7-Zip, file managers): it is the desktop's icon list
+        // only when its window belongs to Progman or WorkerW.
+        "SysListView32" | "SHELLDLL_DefView" => matches!(class_of(GetAncestor(hit, GA_ROOT)).as_str(), "Progman" | "WorkerW"),
+        _ => false,
+    }
 }
 
 /// The rail with `name` moved to where `onto` is: the labels keep their places on screen and the
@@ -2948,6 +2958,10 @@ fn keeps_open(pt: POINT, on_label: bool, label: RECT, panel: RECT) -> bool {
 fn has_left_hover_section(pt: POINT) -> bool {
     let Some(name) = HOVER_SECTION.try_lock().ok().and_then(|h| h.clone()) else { return false };
     let Some(panel) = PANEL_ON_SCREEN.try_lock().ok().and_then(|p| *p) else { return false };
+    // another program's window in front hides the section, so nobody is using it, whatever the rectangles say
+    if !unsafe { over_desktop(pt) } {
+        return true;
+    }
     let Ok(labels) = LABELS.try_lock() else { return false };
     let Some(label) = labels.iter().find(|l| l.name == name) else { return false };
     let on_label = labels.iter().any(|l| pt.x >= l.rect.left && pt.x < l.rect.right && pt.y >= l.rect.top && pt.y < l.rect.bottom);
@@ -3010,9 +3024,8 @@ fn mouse_moved(pt: POINT) {
     note_hover(pt);
 }
 
-/// Which label the mouse rests on, and opening it after a short rest. A mouse move asks this, and so
-/// does every rebuild of the labels: after a desktop refresh the labels are briefly gone, and a mouse
-/// that stopped on one meanwhile would otherwise wait for its next move.
+/// Which label the mouse rests on, and opening it after a short rest. Only a real mouse move asks
+/// this: a rebuild of the labels under a mouse that has not moved must not open anything.
 fn note_hover(pt: POINT) {
     let hit = label_at(pt).filter(|_| unsafe { over_desktop(pt) });
     if let Ok(mut hovering) = HOVERING.try_lock() {
