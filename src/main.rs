@@ -2169,6 +2169,7 @@ impl Sections {
                 let all: Vec<i32> = layers::SETTINGS_ITEMS.lock().unwrap().iter().enumerate().filter(|(_, i)| matches!(i.action, Some(Action::Open(_))) && matches!(i.look, Look::File(..))).map(|(n, _)| n as i32).collect();
                 self.select(all);
             }
+            0x43 if ctrl && shift && !paths.is_empty() => shellmenu::copy_as_path(&paths),
             0x43 if ctrl && !paths.is_empty() => shellmenu::verb(paths, "copy", false),
             0x58 if ctrl && !paths.is_empty() => shellmenu::verb(paths, "cut", false),
             0x56 if ctrl => shellmenu::paste(),

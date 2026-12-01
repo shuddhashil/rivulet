@@ -238,6 +238,49 @@ pub fn verb(paths: Vec<PathBuf>, name: &'static str, shift: bool) {
     });
 }
 
+/// Ctrl+Shift+C: put the chosen files' full paths on the clipboard as text, in quotes, one per line,
+/// as Explorer's "Copy as path" does.
+pub fn copy_as_path(paths: &[PathBuf]) {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    let text = paths.iter().map(|p| format!("\"{}\"", p.display())).collect::<Vec<_>>().join("
+");
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        // another program may hold the clipboard for a moment
+        let mut open = false;
+        for _ in 0..10 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                open = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !open {
+            return;
+        }
+        EmptyClipboard();
+        let bytes = wide.len() * 2;
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if !memory.is_null() {
+            let spot = GlobalLock(memory) as *mut u16;
+            if spot.is_null() {
+                GlobalFree(memory);
+            } else {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), spot, wide.len());
+                GlobalUnlock(memory);
+                const CF_UNICODETEXT: u32 = 13;
+                // on success the clipboard owns the memory
+                if SetClipboardData(CF_UNICODETEXT, memory).is_null() {
+                    GlobalFree(memory);
+                }
+            }
+        }
+        CloseClipboard();
+    }
+}
+
 /// Paste whatever was copied onto the desktop.
 pub fn paste() {
     std::thread::spawn(|| unsafe {
