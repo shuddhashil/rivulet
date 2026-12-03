@@ -48,6 +48,18 @@ thread_local! {
     static MENUS: RefCell<(Option<IContextMenu2>, Option<IContextMenu3>)> = const { RefCell::new((None, None)) };
 }
 
+/// One of Rivulet's own menus at (x, y); returns the choice, 0 for none. Busy while it is up, or
+/// moving onto it reads as leaving a hover-opened section, whose folding gives the keys back to the
+/// desktop and so closes the menu.
+pub unsafe fn popup(menu: HMENU, owner: HWND, x: i32, y: i32) -> usize {
+    SHELL_BUSY.store(true, Ordering::Relaxed);
+    to_front(owner); // otherwise the menu will not close when clicking away
+    let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, owner, std::ptr::null());
+    PostMessageW(owner, WM_NULL, 0, 0);
+    SHELL_BUSY.store(false, Ordering::Relaxed);
+    chosen as usize
+}
+
 unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if matches!(msg, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR) {
         let answer = MENUS.with(|m| {

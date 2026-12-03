@@ -3195,9 +3195,7 @@ unsafe fn show_menu(hwnd: HWND) {
     }
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
-    SetForegroundWindow(hwnd); // otherwise the menu will not close when clicking away
-    let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, std::ptr::null());
-    PostMessageW(hwnd, WM_NULL, 0, 0);
+    let chosen = shellmenu::popup(menu, hwnd, pt.x, pt.y);
     DestroyMenu(menu);
     match chosen {
         1 => send(Command::Retidy),
@@ -3230,7 +3228,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_GIVE_BACK_KEYS => {
             // back to the desktop, unless the user has already gone to another window
-            if GetForegroundWindow() == hwnd {
+            // not from under an open menu, which would close it
+            if GetForegroundWindow() == hwnd && !shellmenu::SHELL_BUSY.load(Ordering::Relaxed) {
                 SetForegroundWindow(GetShellWindow());
             }
         }

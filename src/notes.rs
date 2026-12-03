@@ -524,9 +524,7 @@ unsafe fn menu(owner: HWND, window: usize) {
     AppendMenuW(menu, MF_STRING, 99, wide("Delete note").as_ptr());
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
-    SetForegroundWindow(owner);
-    let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner, null()) as usize;
-    PostMessageW(owner, WM_NULL, 0, 0);
+    let chosen = crate::shellmenu::popup(menu, owner, pt.x, pt.y);
     DestroyMenu(menu);
     if chosen == 99 {
         delete(window);
