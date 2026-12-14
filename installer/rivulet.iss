@@ -1,7 +1,7 @@
 ; Builds dist\RivuletSetup.exe: run  ISCC installer\rivulet.iss  after  cargo build --release
 ; Installs for the current user only (no admin prompt), into a folder the app can write its settings to.
 
-#define Version "0.4.0"
+#define Version "0.5.0"
 
 [Setup]
 AppId={{B8CF3FCF-1B0B-45E2-AB31-6F1D58C537C1}
