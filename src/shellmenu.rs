@@ -490,6 +490,7 @@ unsafe extern "system" fn catcher_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
 /// a tiny window under the mouse takes one pressed again in its place.
 pub fn begin_drag(paths: Vec<PathBuf>) {
     if SHELL_BUSY.swap(true, Ordering::Relaxed) {
+        drag_log("not started: busy");
         return;
     }
     RELEASED.store(false, Ordering::Relaxed);
@@ -500,6 +501,16 @@ pub fn begin_drag(paths: Vec<PathBuf>) {
         SHELL_BUSY.store(false, Ordering::Relaxed);
         crate::send(crate::Command::Retidy);
     });
+}
+
+// TEMPORARY drag diagnosis: state/drag.log beside the exe
+fn drag_log(line: &str) {
+    use std::io::Write;
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("state"))) else { return };
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("drag.log")) {
+        let _ = writeln!(file, "{ms} {line}");
+    }
 }
 
 unsafe fn run_drag(paths: &[PathBuf]) {
@@ -521,7 +532,26 @@ unsafe fn run_drag(paths: &[PathBuf]) {
     SetLayeredWindowAttributes(catcher, 0, 1, LAYERED_ALPHA); // all but invisible, and it still takes clicks
     ShowWindow(catcher, SW_SHOWNOACTIVATE);
     if let Some(data) = ui_object::<IDataObject>(paths, catcher) {
-        if !RELEASED.load(Ordering::Relaxed) {
+        // The dock under the pointer raises itself as the mouse reaches it and can cover the catcher; the
+        // pointer may also have moved off it. The press must land on the catcher, or the drag is lost.
+        let mut on_top = false;
+        for attempt in 0..20 {
+            GetCursorPos(&mut pt);
+            let hit = WindowFromPoint(pt);
+            on_top = hit == catcher;
+            if attempt == 0 || on_top {
+                let mut name = [0u16; 64];
+                let n = GetClassNameW(hit, name.as_mut_ptr(), 64).max(0) as usize;
+                drag_log(&format!("try {attempt}: under pointer {}", String::from_utf16_lossy(&name[..n])));
+            }
+            if on_top {
+                break;
+            }
+            SetWindowPos(catcher, HWND_TOPMOST, pt.x - HALF, pt.y - HALF, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drag_log(&format!("released={} on_top={on_top}", RELEASED.load(Ordering::Relaxed)));
+        if on_top && !RELEASED.load(Ordering::Relaxed) {
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
             let begun = std::time::Instant::now();
             let mut msg = std::mem::zeroed();
@@ -534,8 +564,11 @@ unsafe fn run_drag(paths: &[PathBuf]) {
                 }
             }
             if CAUGHT.load(Ordering::Relaxed) {
-                let _ = SHDoDragDrop(ComHwnd(catcher as _), &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+                drag_log("drag started");
+                let done = SHDoDragDrop(ComHwnd(catcher as _), &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+                drag_log(&format!("drag ended {done:?}"));
             } else {
+                drag_log("press never reached the catcher");
                 mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); // never leave the button stuck down
             }
         }
