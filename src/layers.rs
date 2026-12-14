@@ -25,6 +25,7 @@ const PANEL_READABLE: u8 = 240;
 static RAIL: AtomicUsize = AtomicUsize::new(0);
 static PANEL_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static NECK: AtomicUsize = AtomicUsize::new(0);
+static GLASS_HOST: AtomicUsize = AtomicUsize::new(0); // the window pretty mode draws into
 /// Colours are written blue, green, red. These follow the theme and the open section.
 static PILL_TINT: AtomicU32 = AtomicU32::new(0x00261A12);
 static PANEL_TINT: AtomicU32 = AtomicU32::new(0x00160E0A);
@@ -897,10 +898,21 @@ pub unsafe fn start_pretty() -> Result<(), String> {
     if started.is_err() {
         DestroyWindow(host);
     } else {
+        GLASS_HOST.store(host as usize, Ordering::Relaxed);
         ShowWindow(rail(), SW_HIDE);
         hide_plain_panel();
     }
     started
+}
+
+/// Back to the plain look without a restart: let go of the graphics, close its window, and the
+/// next layout shows the plain rail and panel again.
+pub unsafe fn stop_pretty() {
+    crate::pretty::stop();
+    let host = GLASS_HOST.swap(0, Ordering::Relaxed);
+    if host != 0 {
+        DestroyWindow(host as HWND);
+    }
 }
 
 unsafe fn hide_plain_panel() {

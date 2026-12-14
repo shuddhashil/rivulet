@@ -214,7 +214,7 @@ fn build_page(cfg: &Config, login: bool, dpi: f32, page: u8) -> Vec<Item> {
     b.heading("Look");
     b.choice("Style", "style", &["Plain", "Smooth", "Glass", "Liquid", "Clear", "Aurora", "Neon"], &cfg.style);
     let note = b.rect(MARGIN, WIDTH - 2.0 * MARGIN);
-    b.add(note, Look::Note("Plain uses 2 MB; the others use far more. Leaving Plain applies at next start.".to_string()), None);
+    b.add(note, Look::Note("Plain uses about 2 MB; the others use far more. Changes apply at once.".to_string()), None);
     b.row += 1;
     let w = (WIDTH - 2.0 * MARGIN - 12.0) / 4.0;
     for (n, (text, action)) in [("Edit rules", Action::EditRules), ("Re-sort", Action::Resort), ("Undo and stop", Action::Undo), ("Stop", Action::Stop)].into_iter().enumerate() {

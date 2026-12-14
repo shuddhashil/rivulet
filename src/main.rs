@@ -63,6 +63,7 @@ const CLASS: &str = "DesktopSectionsMessages";
 const WM_RETIDY: u32 = WM_APP + 1;
 const WM_STOP: u32 = WM_APP + 2;
 const WM_REMAKE: u32 = WM_APP + 3;
+const WM_RESTYLE: u32 = WM_APP + 12; // wparam 1: start the glass engine, 0: stop it
 const WM_MENU: u32 = WM_APP + 4;
 const WM_TAKE_KEYS: u32 = WM_APP + 5;
 const HOTKEY_FIND: usize = 2;
@@ -2191,6 +2192,10 @@ impl Sections {
                 let text = set_setting(&std::fs::read_to_string(rules_file()).map_err(|e| e.to_string())?, part, key, &value);
                 parse_config(&text)?; // never write a rules file that would not load
                 std::fs::write(rules_file(), text).map_err(|e| e.to_string())?;
+                if key == "style" && (value != "plain") != pretty::is_on() {
+                    // Plain <-> the rest: start or stop the graphics now, on the window's own thread
+                    SendMessageW(self.main_window as HWND, WM_RESTYLE, (value != "plain") as usize, 0);
+                }
                 self.last_plan = None;
                 self.settle()
             }
@@ -3244,6 +3249,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             start_pretty_if_wanted();
             notes::remake();
             watch_icons();
+        }
+        WM_RESTYLE => {
+            if wparam == 1 {
+                start_pretty_if_wanted();
+            } else {
+                layers::stop_pretty();
+            }
         }
         WM_CLOSE => {
             notes::stop();
