@@ -72,8 +72,6 @@ To remove it, run `RivuletSetup.exe` again and choose **No** (uninstall), or use
 
 Rivulet uses a Task Scheduler logon task for this, because Windows can take minutes to work through the Startup folder on a busy PC, and icons would sit in columns until then. If the task is ever lost, or the program is moved to another folder, Rivulet puts it right the next time it runs. It never turns the setting back on once you have turned it off.
 
-**Without the installer:** download `rivulet.exe` instead and put it in its own folder, such as `Documents\Rivulet`. It keeps its settings beside itself. The first time it runs it sets up start at login in the same way, and `rivulet.exe --install` adds a Start menu entry. `--install-login` and `--remove-login` turn start at login on and off from a terminal.
-
 **Smart App Control blocks it.** Rivulet is not yet code-signed. With **Smart App Control** on (Windows 11), Windows refuses to run it, and there is no per-app "run anyway". Turn Smart App Control off under Windows Security > App & browser control > Smart App Control settings, install Rivulet, and leave it off (Microsoft says it can be switched back on in recent Windows versions; check that on your PC first). SmartScreen's "Windows protected your PC" is different: choose **More info > Run anyway**. Signed releases are the real fix and are planned.
 
 **Windows may warn you.** Because it is unsigned, SmartScreen can say it is unrecognised, and antivirus tools may be wary because it watches mouse clicks on the desktop and moves icons inside Explorer. It has to do both to work: the click watcher is how labels respond, and it reads nothing else. It makes no network connections. The source is all here, so you can build it yourself:
@@ -136,7 +134,7 @@ The same file also sets the shortcut and the screen. It explains each setting.
 ## Stopping and removing it
 
 - **Undo and stop** in the right-click menu puts icons back where they were when Rivulet first started.
-- To remove it: choose Undo and stop, run `rivulet.exe --remove-login` if you turned on starting at login, then delete its folder.
+- To remove it: run `RivuletSetup.exe` again and choose **No**, or use **Settings > Apps**. Your icons go back where they were, and the login task is removed.
 - **If icons ever seem to vanish,** right-click the desktop and choose Refresh. That always brings them back, even if Rivulet has crashed. It hides icons by placing them off-screen, and Windows pulls them back on Refresh.
 
 ## Status and limits
@@ -154,7 +152,7 @@ This is an early release, so please read this.
 - One section opens at a time, and a section cannot hold more icons than fit on the screen.
 - If the mouse comes back to a section while it is closing, it reopens, but that close uses the Pour motion whatever the animation style.
 
-If something breaks, run `rivulet.exe --doctor` and [open an issue](../../issues/new/choose) with the report. It contains no file names.
+If something breaks, run `%LOCALAPPDATA%\Programs\Rivulet\rivulet.exe --doctor` and [open an issue](../../issues/new/choose) with the report. It contains no file names.
 
 ## How it compares
 

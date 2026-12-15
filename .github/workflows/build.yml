@@ -25,15 +25,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: rivulet
-          path: |
-            target/release/rivulet.exe
-            dist/RivuletSetup.exe
-      - name: Attach the installer and exe to a tagged release
+          path: dist/RivuletSetup.exe
+      - name: Attach the installer to a tagged release (the only file users download)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          $files = "dist/RivuletSetup.exe", "target/release/rivulet.exe"
           gh release view "$env:GITHUB_REF_NAME" *> $null
-          if ($LASTEXITCODE -eq 0) { gh release upload "$env:GITHUB_REF_NAME" @files --clobber }
-          else { gh release create "$env:GITHUB_REF_NAME" @files --generate-notes }
+          if ($LASTEXITCODE -eq 0) { gh release upload "$env:GITHUB_REF_NAME" dist/RivuletSetup.exe --clobber }
+          else { gh release create "$env:GITHUB_REF_NAME" dist/RivuletSetup.exe --generate-notes }
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
