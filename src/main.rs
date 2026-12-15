@@ -3409,6 +3409,7 @@ unsafe fn run() -> Result<(), String> {
     }
     log(&format!("started, version {}", env!("CARGO_PKG_VERSION")));
     let desk = wait_for_desktop()?;
+    std::thread::spawn(keep_login);
     load_plan(&desk)?; // refuse now, before anything has changed
     wallpaper::restore()?;
     if !snapshot_file().exists() {
@@ -3571,8 +3572,38 @@ fn install_login() -> Result<(), String> {
             println!("Removed the old {old} from the Startup folder");
         }
     }
+    let _ = std::fs::remove_file(login_off_file());
     println!("Rivulet will now start right at login. To turn that off: {} --remove-login", exe.display());
     Ok(())
+}
+
+/// Present only when the user has turned start-at-login off on purpose.
+fn login_off_file() -> PathBuf {
+    state_dir().join("login_off")
+}
+
+/// Does the login task start this very copy of the program?
+fn login_points_here() -> bool {
+    let exe = std::env::current_exe().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    std::process::Command::new("schtasks")
+        .args(["/Query", "/TN", "Rivulet", "/XML"])
+        .creation_flags(NO_WINDOW)
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).to_lowercase().contains(&exe))
+}
+
+/// A finished app starts with the PC without being asked, so set the login task up on the first
+/// run and repair it if the folder moved or the task was lost. Only an explicit "off" is kept.
+/// Quiet on failure: at login nobody is there to read an alert.
+fn keep_login() {
+    let in_build_folder = std::env::current_exe().is_ok_and(|e| e.to_string_lossy().contains(r"\target\"));
+    if in_build_folder || login_off_file().exists() || login_points_here() {
+        return;
+    }
+    match install_login() {
+        Ok(()) => log("login task set up"),
+        Err(e) => log(&format!("login task not set up: {}", e.lines().last().unwrap_or(""))),
+    }
 }
 
 fn login_is_on() -> bool {
@@ -3584,6 +3615,8 @@ fn login_is_on() -> bool {
 }
 
 fn remove_login() -> Result<(), String> {
+    let _ = std::fs::create_dir_all(state_dir());
+    let _ = std::fs::write(login_off_file(), ""); // remember the choice, or the next launch would undo it
     let done = std::process::Command::new("schtasks")
         .args(["/Delete", "/TN", "Rivulet", "/F"])
         .creation_flags(NO_WINDOW)

@@ -1,7 +1,7 @@
 ; Builds dist\RivuletSetup.exe: run  ISCC installer\rivulet.iss  after  cargo build --release
 ; Installs for the current user only (no admin prompt), into a folder the app can write its settings to.
 
-#define Version "0.5.0"
+#define Version "0.5.1"
 
 [Setup]
 AppId={{B8CF3FCF-1B0B-45E2-AB31-6F1D58C537C1}
@@ -21,9 +21,6 @@ UninstallDisplayName=Rivulet
 Compression=lzma2
 SolidCompression=yes
 
-[Tasks]
-Name: login; Description: "Start Rivulet by itself every time I sign in"
-
 [Files]
 Source: "..\target\release\rivulet.exe"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -31,8 +28,8 @@ Source: "..\target\release\rivulet.exe"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{userprograms}\Rivulet"; Filename: "{app}\rivulet.exe"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\rivulet.exe"; Parameters: "--install-login"; Tasks: login; Flags: runhidden
-Filename: "{app}\rivulet.exe"; Description: "Start Rivulet now"; Flags: postinstall nowait
+; no choices to make: Rivulet sets up its own start-at-login the moment it runs
+Filename: "{app}\rivulet.exe"; Flags: nowait
 
 [UninstallRun]
 Filename: "schtasks.exe"; Parameters: "/Delete /TN Rivulet /F"; Flags: runhidden; RunOnceId: "login"
@@ -41,9 +38,21 @@ Filename: "schtasks.exe"; Parameters: "/Delete /TN Rivulet /F"; Flags: runhidden
 Type: filesandordirs; Name: "{app}"
 
 [Messages]
-FinishedLabel=Rivulet is installed.%n%nIf it says "Auto arrange icons" is on: right-click an empty spot on the desktop, choose View, and untick Auto arrange icons. Then start Rivulet again from the Start menu.
+FinishedLabel=Rivulet is installed and running.%n%nIt starts by itself every time you sign in. To remove it, run this installer again, or use Settings > Apps.
 
 [Code]
+{ Running the installer again on a PC that already has Rivulet offers to update it or to uninstall it. }
+function InitializeSetup(): Boolean;
+var Uninstall: String; Code: Integer;
+begin
+  Result := True;
+  if not WizardSilent and RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B8CF3FCF-1B0B-45E2-AB31-6F1D58C537C1}_is1', 'UninstallString', Uninstall) then
+    case MsgBox('Rivulet is already installed.' + #13#10#13#10 + 'Yes: update or repair it' + #13#10 + 'No: uninstall it' + #13#10 + 'Cancel: leave it as it is', mbConfirmation, MB_YESNOCANCEL) of
+      IDNO: begin Exec(RemoveQuotes(Uninstall), '', '', SW_SHOW, ewWaitUntilTerminated, Code); Result := False; end;
+      IDCANCEL: Result := False;
+    end;
+end;
+
 procedure StopRivulet(Args: String);
 var Code: Integer;
 begin
