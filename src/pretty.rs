@@ -719,9 +719,12 @@ impl TextLayer {
     /// Start a new drawing: everything clear, and a target that puts text here and shadows on the page.
     fn begin(&mut self, page: &mut Page, origin: (i32, i32), clip: (i32, i32, i32, i32), drew: *mut bool) -> TextTarget {
         let n = (page.w * page.h) as usize;
+        // exact room: resize alone doubles the capacity while the page grows, so each copy held up to twice the page
         self.colour.clear();
+        self.colour.reserve_exact(n);
         self.colour.resize(n, 0);
         self.cover.clear();
+        self.cover.reserve_exact(n);
         self.cover.resize(n, 0);
         self.size = (page.w, page.h);
         TextTarget { page: page.pixels.as_mut_ptr(), colour: self.colour.as_mut_ptr(), cover: self.cover.as_mut_ptr(), w: page.w, h: page.h, origin, clip, drew }
@@ -1227,12 +1230,13 @@ pub unsafe fn move_light(over_desktop: bool) {
 }
 
 impl Engine {
-    /// Make sure a sprite can show a picture this big, growing with room to spare.
+    /// Make sure a sprite can show a picture this big, growing in steps.
     unsafe fn ensure(&self, s: &mut Sprite, w: i32, h: i32) -> Result<(), String> {
         if s.page.as_ref().is_some_and(|p| p.w >= w && p.h >= h) {
             return Ok(());
         }
-        let (w, h) = (w + w / 4 + 8, h + h / 4 + 8);
+        // grow in steps of 64, so a few pixels of change in the neck's reach do not remake the swap chain
+        let (w, h) = ((w + 63) / 64 * 64, (h + 63) / 64 * 64);
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: w as u32,
             Height: h as u32,
@@ -1250,19 +1254,6 @@ impl Engine {
         s.page = Some(Page::new(w, h));
         s.words = None;
         Ok(())
-    }
-
-    /// Show a fully clear picture on a sprite.
-    unsafe fn blank(&self, s: &Sprite) {
-        let Some(swap) = &s.swap else { return };
-        let Ok(back) = swap.GetBuffer::<ID3D11Texture2D>(0) else { return };
-        let mut target = None;
-        if self.device.CreateRenderTargetView(&back, None, Some(&mut target)).is_ok() {
-            if let Some(target) = target {
-                self.context.ClearRenderTargetView(&target, &[0.0; 4]);
-                let _ = swap.Present(0, DXGI_PRESENT(0));
-            }
-        }
     }
 
     /// Hand a finished picture to the screen.
@@ -1839,15 +1830,25 @@ pub unsafe fn hide_panel() {
         if let Some(e) = guard.as_mut() {
             e.open_panel = None;
             e.waiting_panel = None;
-            // leave nothing on the panel's last picture: the next opening moves the panel into place
-            // possibly a frame before its new picture lands, which flashed the old panel for a frame
-            e.blank(&e.panel);
-            e.blank(&e.neck);
-            let _ = e.panel.visual.SetOffsetX2(FAR_AWAY);
-            let _ = e.neck.visual.SetOffsetX2(FAR_AWAY);
+            // Nothing here has to outlive the section: every opening draws its pictures afresh. Take the
+            // panel and neck off the screen and give back their big buffers (page, swap chain, card
+            // textures, text copies). Clearing the visual's content also leaves no old picture to flash
+            // for a frame when the next opening moves the panel into place before its new picture lands.
+            for s in [&mut e.panel, &mut e.neck] {
+                let _ = s.visual.SetOffsetX2(FAR_AWAY);
+                let _ = s.visual.SetContent(None::<&windows::core::IUnknown>);
+            }
             let _ = e.dcomp.Commit();
             // Hand back the driver's scratch memory from the animation; every frame sets its own state again.
             e.context.ClearState();
+            for s in [&mut e.panel, &mut e.neck] {
+                s.swap = None;
+                s.page = None;
+                s.words = None;
+            }
+            e.panel_text = TextLayer::default();
+            e.panel_size = (0, 0); // the next opening must draw, not assume the picture is still there
+            e.panel_used = (0, 0);
             e.context.Flush();
             if let Ok(d) = e.device.cast::<IDXGIDevice3>() {
                 d.Trim();
