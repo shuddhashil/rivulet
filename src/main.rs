@@ -1481,6 +1481,8 @@ impl Sections {
         if !opening {
             self.park(&icons, parked); // leaving: icons go at once, and the panel folds up after them
         }
+        // the panel's picture is made once, at the size it will end with
+        layers::presize_panel(plan.layer_origin.0 + full.x, plan.layer_origin.1 + full.y, full.w, full.h);
         let mut placed = vec![parked; icons.len()];
         let began = Instant::now() - Duration::from_secs_f32(start.map_or(0.0, |s| s.x.clamp(0.0, 1.0)) * seconds);
         loop {
@@ -1770,6 +1772,9 @@ impl Sections {
         // liquid arrives with a wobble, width and height settling out of step
         let mut height_s = Spring::new(0.0, if liquid { feel.map(softer) } else { feel }.unwrap_or((1.0, 1.0)));
         // the new files show at once; the panel carries them to their place
+        // the panel's picture is made once, big enough for both the old place and the new
+        let (ux, uy) = (old.x.min(new.x), old.y.min(new.y));
+        layers::presize_panel(plan.layer_origin.0 + ux, plan.layer_origin.1 + uy, (old.x + old.w).max(new.x + new.w) - ux, (old.y + old.h).max(new.y + new.h) - uy);
         self.show_rail(plan);
         self.sync_settings(plan);
         let mut last = Instant::now();

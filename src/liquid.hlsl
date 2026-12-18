@@ -80,6 +80,28 @@ float glass_distance(float2 p) {
     return d;
 }
 
+// The same distance, but when the point is farther than `far` from every part of the shape it stops
+// early and returns some number above `far` (the true distance is at least that). Each melt can pull
+// the distance down by at most k/4, so two melts keep it within k/2 of the nearest part. The empty
+// ground between the rail and a panel is most of a picture, and the neck loop is the costly part.
+float glass_distance_within(float2 p, float far) {
+    float d = box_distance(p, box, shape.x);
+    if (neck2.x > 0.5) {
+        float k = 14 * shape.w;
+        float label = box_distance(p, pill, 14 * shape.w);
+        float least = neck_at_least(p);
+        float lower = min(min(d, label), least) - k * 0.5;
+        [branch] if (lower > far) {
+            return lower;
+        }
+        if (least < d + k) {
+            d = melt(d, neck_distance(p), k);
+        }
+        d = melt(d, label, k);
+    }
+    return d;
+}
+
 float3 wallpaper(float2 at, float level) {
     float2 uv = at / place.zw;
     float2 spread = pow(2, level) * 0.5 / place.zw;
@@ -92,7 +114,12 @@ float3 wallpaper(float2 at, float level) {
 float4 glass_core(float4 position : SV_Position) : SV_Target {
     float2 p = position.xy;
     float scale = shape.w;
-    float d = glass_distance(p);
+    // Every outside effect (the shadow haze, neon's spill) is gone by 56 px from the shape, so past
+    // that the pixel is clear without working out anything else.
+    float d = glass_distance_within(p, 56 * scale);
+    [branch] if (d > 56 * scale) {
+        return float4(0, 0, 0, 0);
+    }
     bool neon = abs(look.x - 2) < 0.5;
     bool clear = look.x > 2.5; // Apple's clear glass: sharp in the middle, bent and slightly soft at the rim
     if (d > 0.5) {
@@ -112,9 +139,16 @@ float4 glass_core(float4 position : SV_Position) : SV_Target {
         float gap = max(glass_distance(p - float2(0, 5 * scale)), 0);
         return float4(0, 0, 0, 0.30 * exp(-gap / (6 * scale)) * saturate(1 - gap / (13 * scale)));
     }
-    float2 n = float2(glass_distance(p + float2(1, 0)) - glass_distance(p - float2(1, 0)),
-                      glass_distance(p + float2(0, 1)) - glass_distance(p - float2(0, 1)));
-    n /= max(length(n), 0.0001);
+    // The direction the surface faces costs four more distance fields, and deep inside the glass nothing
+    // uses it: past `deep` the rim light is under a third of one step of an 8-bit colour, and the lens
+    // has ended. Most pixels of a big panel are that deep, so they skip it.
+    float2 n = 0;
+    float deep = max(48 * scale, shape.y * 1.5);
+    [branch] if (-d < deep) {
+        n = float2(glass_distance(p + float2(1, 0)) - glass_distance(p - float2(1, 0)),
+                   glass_distance(p + float2(0, 1)) - glass_distance(p - float2(0, 1)));
+        n /= max(length(n), 0.0001);
+    }
 
     float inside = -d;
     float cover = saturate(0.5 - d);
@@ -141,9 +175,15 @@ float4 glass_core(float4 position : SV_Position) : SV_Target {
     float aurora = abs(look.x - 1) < 0.5 ? 1.0 : 0.0;
     float level = clear ? shape.z + t * t * 1.5 : shape.z + t * 1.2 + aurora * 1.6;
     // red bends least and blue most, as in a real lens
-    float3 colour = float3(wallpaper(at - n * bend * 0.92, level).r,
-                           wallpaper(at - n * bend, level).g,
-                           wallpaper(at - n * bend * 1.09, level).b);
+    // with no bend the three colours look at the same spot: one lookup, not three
+    float3 colour;
+    [branch] if (bend > 0) {
+        colour = float3(wallpaper(at - n * bend * 0.92, level).r,
+                        wallpaper(at - n * bend, level).g,
+                        wallpaper(at - n * bend * 1.09, level).b);
+    } else {
+        colour = wallpaper(at, level);
+    }
 
     float grey = dot(colour, float3(0.3, 0.59, 0.11));
     colour = lerp(grey.xxx, colour, 1.28);

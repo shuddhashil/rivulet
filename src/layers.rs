@@ -996,6 +996,14 @@ pub unsafe fn set_panel(x: i32, y: i32, w: i32, h: i32, radius: i32) {
     UpdateWindow(panel());
 }
 
+/// An opening or slide is about to run and will end with the panel here: lets Pretty mode make its
+/// picture that big once instead of growing it as the panel does. Nothing to do in the plain look.
+pub unsafe fn presize_panel(x: i32, y: i32, w: i32, h: i32) {
+    if crate::pretty::is_on() {
+        crate::pretty::presize_panel(x, y, w, h);
+    }
+}
+
 /// The liquid neck between two points, grown as far as `reach` (0 to 1).
 pub unsafe fn set_neck(from: (i32, i32), to: (i32, i32), reach: f32, end_width: f32, mid_width: f32) {
     if crate::pretty::is_on() {

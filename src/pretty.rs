@@ -392,6 +392,18 @@ impl Page {
         GdipResetWorldTransform(self.g);
         self.pixels.fill(0);
     }
+
+    /// Clear only the top-left `w` x `h`, the part about to be drawn on and sent to the card. The rest
+    /// of a page that was made big for the finished panel is never read while the panel is still small.
+    unsafe fn clear_corner(&mut self, w: i32, h: i32) {
+        GdipResetClip(self.g);
+        GdipResetWorldTransform(self.g);
+        let (w, h) = (w.clamp(0, self.w) as usize, h.clamp(0, self.h) as usize);
+        for y in 0..h {
+            let at = y * self.w as usize;
+            self.pixels[at..at + w].fill(0);
+        }
+    }
 }
 
 impl Drop for Page {
@@ -717,15 +729,26 @@ struct TextLayer {
 
 impl TextLayer {
     /// Start a new drawing: everything clear, and a target that puts text here and shadows on the page.
-    fn begin(&mut self, page: &mut Page, origin: (i32, i32), clip: (i32, i32, i32, i32), drew: *mut bool) -> TextTarget {
+    /// Only the top-left `used` is cleared and later sent to the card, so on a page of the same shape
+    /// as last time the rest is left alone.
+    fn begin(&mut self, page: &mut Page, used: (i32, i32), origin: (i32, i32), clip: (i32, i32, i32, i32), drew: *mut bool) -> TextTarget {
         let n = (page.w * page.h) as usize;
-        // exact room: resize alone doubles the capacity while the page grows, so each copy held up to twice the page
-        self.colour.clear();
-        self.colour.reserve_exact(n);
-        self.colour.resize(n, 0);
-        self.cover.clear();
-        self.cover.reserve_exact(n);
-        self.cover.resize(n, 0);
+        if self.size != (page.w, page.h) || self.colour.len() != n {
+            // a new shape of page: clean memory, with exact room (resize alone doubles the capacity)
+            self.colour.clear();
+            self.colour.reserve_exact(n);
+            self.colour.resize(n, 0);
+            self.cover.clear();
+            self.cover.reserve_exact(n);
+            self.cover.resize(n, 0);
+        } else {
+            let (w, h) = (used.0.clamp(0, page.w) as usize, used.1.clamp(0, page.h) as usize);
+            for y in 0..h {
+                let at = y * page.w as usize;
+                self.colour[at..at + w].fill(0);
+                self.cover[at..at + w].fill(0);
+            }
+        }
         self.size = (page.w, page.h);
         TextTarget { page: page.pixels.as_mut_ptr(), colour: self.colour.as_mut_ptr(), cover: self.cover.as_mut_ptr(), w: page.w, h: page.h, origin, clip, drew }
     }
@@ -943,6 +966,9 @@ struct Engine {
     panel_used: (i32, i32),
     open_panel: Option<(Panel, Neck)>,
     waiting_panel: Option<Panel>,
+    /// The size the panel's picture will reach, known when an opening starts. Making the picture that
+    /// big at once avoids remaking it, and its swap chain, a dozen times as the panel grows.
+    presize: (i32, i32),
     rail_showing: bool,
     /// Where the mouse is, on this window, and how much it leads the light.
     mouse: (f32, f32, f32),
@@ -1042,7 +1068,7 @@ pub unsafe fn start(window: HWND, dpi: f32) -> Result<(), String> {
         }
     };
     LIGHT_WANTED.store(false, Ordering::Relaxed);
-    *ENGINE.lock().unwrap() = Some(Engine { device, context, factory, dcomp, _target: target, rail, panel, neck, root, notes: Vec::new(), rail_rect: (0, 0, 1, 1), panel_size: (0, 0), origin: window_origin(window), dpi, _gdiplus: token, gpu, panel_text: TextLayer::default(), rail_text: TextLayer::default(), panel_used: (0, 0), open_panel: None, waiting_panel: None, rail_showing: false, mouse: (0.0, 0.0, 0.0) });
+    *ENGINE.lock().unwrap() = Some(Engine { device, context, factory, dcomp, _target: target, rail, panel, neck, root, notes: Vec::new(), rail_rect: (0, 0, 1, 1), panel_size: (0, 0), origin: window_origin(window), dpi, _gdiplus: token, gpu, panel_text: TextLayer::default(), rail_text: TextLayer::default(), panel_used: (0, 0), open_panel: None, waiting_panel: None, presize: (0, 0), rail_showing: false, mouse: (0.0, 0.0, 0.0) });
     Ok(())
 }
 
@@ -1313,14 +1339,23 @@ impl Engine {
 
     /// Draw glass shapes, then the words over them, and show the result.
     unsafe fn render(&mut self, s: &Sprite, shapes: &[(Glass, ComRect)], with_words: bool, text: Option<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)>, area: ComRect, x: f32, y: f32) {
-        let Some(wall) = self.wall() else { return };
-        let (Some(gpu), Some(swap), Some(page)) = (self.gpu.as_ref(), &s.swap, &s.page) else { return };
-        let Ok(back) = swap.GetBuffer::<ID3D11Texture2D>(0) else { return };
+        if self.render_glass(s, shapes) {
+            self.render_finish(s, with_words, text, area, x, y);
+        }
+    }
+
+    /// The first half of `render`: clear the picture and draw the glass shapes into it. The words go
+    /// on afterwards, in `render_finish`, so a panel can send this half to the card and draw its words
+    /// on the processor while the card works. False if there was nothing to draw on.
+    unsafe fn render_glass(&mut self, s: &Sprite, shapes: &[(Glass, ComRect)]) -> bool {
+        let Some(wall) = self.wall() else { return false };
+        let (Some(gpu), Some(swap), Some(page)) = (self.gpu.as_ref(), &s.swap, &s.page) else { return false };
+        let Ok(back) = swap.GetBuffer::<ID3D11Texture2D>(0) else { return false };
         let mut target = None;
         if self.device.CreateRenderTargetView(&back, None, Some(&mut target)).is_err() {
-            return;
+            return false;
         }
-        let Some(target) = target else { return };
+        let Some(target) = target else { return false };
         let c = &self.context;
         c.ClearRenderTargetView(&target, &[0.0; 4]);
         c.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
@@ -1338,6 +1373,13 @@ impl Engine {
             c.RSSetScissorRects(Some(&[*area]));
             c.Draw(3, 0);
         }
+        true
+    }
+
+    /// The second half of `render`: the words over the glass, then show the finished picture.
+    unsafe fn render_finish(&self, s: &Sprite, with_words: bool, text: Option<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)>, area: ComRect, x: f32, y: f32) {
+        let (Some(gpu), Some(swap)) = (self.gpu.as_ref(), &s.swap) else { return };
+        let c = &self.context;
         if with_words {
             if let Some((_, view)) = &s.words {
                 c.RSSetScissorRects(Some(&[area]));
@@ -1386,7 +1428,7 @@ impl Engine {
                     page.clear();
                     GdipTranslateWorldTransform(page.g, margin as f32, margin as f32, MatrixOrderPrepend);
                     let everywhere = (0, 0, page.w, page.h);
-                    let text = self.rail_text.begin(page, (margin, margin), everywhere, &mut drew);
+                    let text = self.rail_text.begin(page, (page.w, page.h), (margin, margin), everywhere, &mut drew);
                     let mut c = PlusCanvas { g: page.g, dpi, alpha: 255, liquid: true, text };
                     layers::paint_rail_on(&mut c, dpi, layers::pill_tint());
                 }
@@ -1453,26 +1495,8 @@ impl Engine {
         let (left, top, right, bottom) = (left - margin, top - margin, right + margin, bottom + margin);
         let (w, h) = (right - left, bottom - top);
         let mut panel = Sprite { visual: self.panel.visual.clone(), swap: self.panel.swap.take(), page: self.panel.page.take(), words: self.panel.words.take() };
-        if self.ensure(&mut panel, w, h).is_ok() {
+        if self.ensure(&mut panel, w.max(self.presize.0), h.max(self.presize.1)).is_ok() {
             let settings = layers::settings_showing();
-            if settings && repaint {
-                let mut drew = false;
-                if let Some(page) = panel.page.as_mut() {
-                    page.clear();
-                    let (fx, fy) = ((p.x - left) as f32, (p.y - top) as f32);
-                    let body = round_path(fx, fy, p.w as f32, p.h as f32, 2.0 * panel_corner(p.w, p.h, p.radius, dpi));
-                    GdipSetClipPath(page.g, body, CombineModeReplace);
-                    GdipDeletePath(body);
-                    GdipTranslateWorldTransform(page.g, fx, fy, MatrixOrderPrepend);
-                    let (ox, oy) = (p.x - left, p.y - top);
-                    let text = self.panel_text.begin(page, (ox, oy), (ox, oy, ox + p.w, oy + p.h), &mut drew);
-                    let mut c = PlusCanvas { g: page.g, dpi, alpha: 255, liquid: true, text };
-                    layers::paint_settings_on(&mut c, dpi, layers::pill_tint(), layers::accent());
-                }
-                self.upload_words(&mut panel, (w, h));
-                self.panel_used = (w, h);
-                self.panel_text.upload(&self.device, &self.context, drew, (w, h));
-            }
             let (lf, tf) = (left as f32, top as f32);
             let base = self.base_numbers(lf, tf);
             let clear = base.look[0] == 3.0;
@@ -1500,8 +1524,38 @@ impl Engine {
                 fade: { let [show, stage, kind] = layers::stage(); [show, 1.0, stage, kind] },
                 ..base
             };
-            let names = if settings { self.panel_text.views() } else { None };
-            self.render(&panel, &[(numbers, ComRect { left: 0, top: 0, right: w, bottom: h })], settings, names, ComRect { left: 0, top: 0, right: w.min(self.panel_used.0), bottom: h.min(self.panel_used.1) }, lf, tf);
+            // The glass does not depend on the words, so the card starts on it now, and the words are
+            // drawn on the processor while it works. Done one after the other the two added up to more
+            // than a screen refresh on this card; overlapped they fit.
+            let glass_sent = self.render_glass(&panel, &[(numbers, ComRect { left: 0, top: 0, right: w, bottom: h })]);
+            if glass_sent {
+                self.context.Flush();
+            }
+            if settings && repaint {
+                let mut drew = false;
+                if let Some(page) = panel.page.as_mut() {
+                    page.clear_corner(w, h);
+                    let (fx, fy) = ((p.x - left) as f32, (p.y - top) as f32);
+                    let body = round_path(fx, fy, p.w as f32, p.h as f32, 2.0 * panel_corner(p.w, p.h, p.radius, dpi));
+                    GdipSetClipPath(page.g, body, CombineModeReplace);
+                    GdipDeletePath(body);
+                    GdipTranslateWorldTransform(page.g, fx, fy, MatrixOrderPrepend);
+                    let (ox, oy) = (p.x - left, p.y - top);
+                    let text = self.panel_text.begin(page, (w, h), (ox, oy), (ox, oy, ox + p.w, oy + p.h), &mut drew);
+                    let mut c = PlusCanvas { g: page.g, dpi, alpha: 255, liquid: true, text };
+                    layers::paint_settings_on(&mut c, dpi, layers::pill_tint(), layers::accent());
+                }
+                self.upload_words(&mut panel, (w, h));
+                self.panel_used = (w, h);
+                self.panel_text.upload(&self.device, &self.context, drew, (w, h));
+            }
+            if glass_sent {
+                let names = if settings { self.panel_text.views() } else { None };
+                // words only ever exist inside the panel's own rectangle
+                let (ox, oy) = (p.x - left, p.y - top);
+                let area = ComRect { left: ox.max(0), top: oy.max(0), right: (ox + p.w).min(self.panel_used.0), bottom: (oy + p.h).min(self.panel_used.1) };
+                self.render_finish(&panel, settings, names, area, lf, tf);
+            }
         }
         self.panel = panel;
     }
@@ -1584,7 +1638,7 @@ impl Engine {
             let mut drew = false;
             if let Some(page) = sprite.page.as_mut() {
                 page.clear();
-                let t = layer.begin(page, (margin, margin), (margin, margin, margin + w, margin + h), &mut drew);
+                let t = layer.begin(page, (pw, ph), (margin, margin), (margin, margin, margin + w, margin + h), &mut drew);
                 let (left, top, right) = words_at;
                 draw_text(&t, RECT { left, top, right, bottom: h }, text, 0x00FFFFFF, Style::Note(size), windows_sys::Win32::Graphics::Gdi::DT_WORDBREAK, dpi);
                 draw_text(&t, RECT { left: w - strip, top: 0, right: w, bottom: strip }, "\u{00D7}", 0x00FFFFFF, Style::Label, windows_sys::Win32::Graphics::Gdi::DT_CENTER, dpi);
@@ -1825,6 +1879,21 @@ pub unsafe fn hide_rail() {
     }
 }
 
+/// An opening or a slide is about to run and will end with the panel at (x, y, w, h), in this window's
+/// coordinates. Remember how big a picture that needs, counting the rail the neck reaches back to.
+pub unsafe fn presize_panel(x: i32, y: i32, w: i32, h: i32) {
+    let Ok(mut guard) = ENGINE.lock() else { return };
+    let Some(e) = guard.as_mut() else { return };
+    if !e.liquid_on() {
+        return;
+    }
+    let margin = (52.0 * e.dpi) as i32; // the same room round the shape as glass_panel leaves
+    let r = e.rail_rect;
+    let (left, top) = (x.min(r.0) - margin, y.min(r.1) - margin);
+    let (right, bottom) = ((x + w).max(r.0 + r.2) + margin, (y + h).max(r.1 + r.3) + margin);
+    e.presize = (right - left, bottom - top);
+}
+
 pub unsafe fn hide_panel() {
     if let Ok(mut guard) = ENGINE.lock() {
         if let Some(e) = guard.as_mut() {
@@ -1847,6 +1916,7 @@ pub unsafe fn hide_panel() {
                 s.words = None;
             }
             e.panel_text = TextLayer::default();
+            e.presize = (0, 0);
             e.panel_size = (0, 0); // the next opening must draw, not assume the picture is still there
             e.panel_used = (0, 0);
             e.context.Flush();
